@@ -1,4 +1,6 @@
 ansible-vault encrypt_string 'YOUR_PASSWORD' --name 'ansible_password'
 
+mkdir -p group_vars
+nano group_vars/windows.yml
 
 ansible-playbook -i hosts.ini deploy.yml --ask-vault-pass
