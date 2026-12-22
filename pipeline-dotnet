@@ -1,0 +1,80 @@
+timestamps {
+    node {
+        
+        stage('Checkout') {
+            cleanWs()
+            git branch: 'main', 
+                url: 'https://github.com/LauraBailie/TaskManagementApi.git'
+        }
+        
+        stage('Secret Scanning') {
+            bat 'gitleaks detect --source . --verbose --redact --exit-code 1'
+        }
+        
+        stage('Restore') {
+    bat 'dotnet restore src\\TaskManagementApi\\TaskManagementApi.csproj'
+    }
+
+    stage('Build & Test') {
+    bat 'dotnet build src\\TaskManagementApi\\TaskManagementApi.csproj -c Release --no-restore'
+    bat 'dotnet test tests\\TaskManagementApi.Tests\\TaskManagementApi.Tests.csproj -c Release'
+    }
+        
+
+stage('SonarQube Code Analysis') {
+    withSonarQubeEnv('cybersecurity-SQ') {
+        bat """
+            dotnet sonarscanner begin /k:"mydotnet" ^
+            /d:sonar.cs.opencover.reportsPaths="**/coverage.opencover.xml"
+
+            dotnet build src\\TaskManagementApi\\TaskManagementApi.csproj -c Release
+
+            dotnet test -c Release ^
+            --collect:"XPlat Code Coverage" ^
+            --results-directory TestResults ^
+            -- DataCollectionRunSettings.DataCollectors.DataCollector.Configuration.Format=opencover
+
+            dotnet sonarscanner end
+        """
+    }
+}
+
+
+    stage('Quality Gate') {
+        waitForQualityGate abortPipeline: false
+    }
+    
+    stage('Create Artifact') {
+    bat 'dotnet publish src\\TaskManagementApi\\TaskManagementApi.csproj -c Release -o publish'
+    }
+        
+         stage('Zip Artifact') {
+            zip zipFile: "mydotnet.zip", dir: 'publish/', archive: true, overwrite: true
+        }
+        
+        stage('Upload to Nexus') {
+        nexusArtifactUploader artifacts: [[artifactId: 'dotnetcore', 
+        classifier: '', 
+        file: 'mydotnet.zip', 
+        type: 'zip']], 
+        credentialsId: 'Nexus', 
+        groupId: 'dotnet.csu', 
+        nexusUrl: 'localhost:8081', 
+        nexusVersion: 'nexus3', 
+        protocol: 'http', 
+        repository: 'mydotnet', 
+        version: "1.0.0-${env.BUILD_TIMESTAMP}"
+        }
+    }
+    
+node('ubuntu') {
+    stage('ansible playbook') {
+        sh """
+            ansible-playbook -i /home/ayan/ansible/inventory.ini /home/ayan/ansible/myreact.yml \
+            -e "artifact_url=http://10.80.48.19:8081/service/rest/v1/search/assets/download?sort=version&direction=desc&repository=mydotnet&group=dotnet.csu&name=dotnetcore" \
+            -e "app_folder=myreact" \
+            -e "health_check_url=https://ayan.atgam/"
+        """
+        }
+    }
+}
