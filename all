@@ -22,7 +22,7 @@ Enable-NetFirewallRule -DisplayGroup "Windows Remote Management"
 
 [windows:vars]
 ansible_user=ayan-saiyad\ansible
-ansible_password=ayan9923
+ansible_password=ayan1234
 ansible_connection=winrm
 ansible_port=5985
 ansible_winrm_transport=ntlm
