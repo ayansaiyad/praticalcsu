@@ -1,0 +1,22 @@
+$d = "ayan.local"            # domain
+$site = "Default Web Site"   # IIS site ka naam
+
+Import-Module WebAdministration
+
+# 1. Cert banao
+$cert = New-SelfSignedCertificate -DnsName $d -CertStoreLocation Cert:\LocalMachine\My -FriendlyName $d -NotAfter (Get-Date).AddYears(1)
+
+# 2. Trust karo
+Export-Certificate -Cert $cert -FilePath C:\$d.cer -Force
+Import-Certificate -FilePath C:\$d.cer -CertStoreLocation Cert:\LocalMachine\Root
+
+# 3. IIS pe bind karo (SNI on)
+if (-not (Get-WebBinding -Name $site -Protocol https -Port 443 -HostHeader $d)) {
+    New-WebBinding -Name $site -Protocol https -Port 443 -HostHeader $d -SslFlags 1
+}
+netsh http delete sslcert hostnameport="${d}:443"   # pehli baar error aaye to ignore
+(Get-WebBinding -Name $site -Protocol https -Port 443 -HostHeader $d).AddSslCertificate($cert.Thumbprint, "My")
+
+# 4. Verify
+$cert.Thumbprint
+netsh http show sslcert hostnameport="${d}:443"
