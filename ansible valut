@@ -4,3 +4,10 @@ mkdir -p group_vars
 nano group_vars/windows.yml
 
 ansible-playbook -i hosts.ini deploy.yml --ask-vault-pass
+
+#Second method
+
+nano ~/.vault_pass
+chmod 600 ~/.vault_pass
+
+ansible-playbook -i hosts.ini deploy.yml --vault-password-file ~/.vault_pass
