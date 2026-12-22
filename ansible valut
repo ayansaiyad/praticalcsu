@@ -11,3 +11,22 @@ nano ~/.vault_pass
 chmod 600 ~/.vault_pass
 
 ansible-playbook -i hosts.ini deploy.yml --vault-password-file ~/.vault_pass
+
+#3 method
+
+ansible-vault encrypt_string 'YOUR_PASSWORD' --name 'ansible_password'
+
+# 1. Vault password save karo
+sudo mkdir -p /etc/ansible && sudo nano /etc/ansible/vault_pass
+
+# 2. Permission secure karo
+sudo chmod 600 /etc/ansible/vault_pass
+
+# 3. Ansible config set karo
+sudo nano /etc/ansible/ansible.cfg
+
+[defaults]
+vault_password_file = /etc/ansible/vault_pass
+
+
+ansible-playbook -i hosts.ini deploy.yml
