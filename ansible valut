@@ -1,0 +1,4 @@
+ansible-vault encrypt_string 'YOUR_PASSWORD' --name 'ansible_password'
+
+
+ansible-playbook -i hosts.ini deploy.yml --ask-vault-pass
