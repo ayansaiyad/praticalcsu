@@ -1,0 +1,67 @@
+timestamps {
+    node {
+        
+        stage('Checkout') {
+            cleanWs()
+            git branch: 'main', 
+                url: 'https://github.com/Phixyn/react-todo-app.git'
+        }
+        
+        stage('Secret Scanning') {
+            bat 'gitleaks detect --source . --verbose --redact --exit-code 1'
+        }
+        
+        stage('Build & Test') {
+            bat 'npm ci && npm test -- --coverage.reporter=lcov'
+        }
+        
+        stage('SonarQube Code Analysis') {
+    withSonarQubeEnv('cybersecurity-SQ') {
+        bat """
+            sonar-scanner ^
+            -Dsonar.projectKey=myreact ^
+            -Dsonar.sources=. ^
+            -Dsonar.exclusions=**/node_modules/**,**/coverage/** ^
+            -Dsonar.javascript.lcov.reportPaths=coverage/lcov.info
+        """
+    }
+}
+
+stage('Quality Gate') {
+        waitForQualityGate abortPipeline: false
+    }
+                
+        stage('Create Artifact'){
+            bat 'npm run build'
+        }
+        
+         stage('Zip Artifact') {
+            zip zipFile: "myreact.zip", dir: 'dist/', archive: true, overwrite: true
+        }
+        
+        stage('Upload to Nexus') {
+        nexusArtifactUploader artifacts: [[artifactId: 'myreact', 
+        classifier: '', 
+        file: 'myreact.zip', 
+        type: 'zip']], 
+        credentialsId: 'Nexus', 
+        groupId: 'react.csu', 
+        nexusUrl: 'localhost:8081', 
+        nexusVersion: 'nexus3', 
+        protocol: 'http', 
+        repository: 'cybersecurity', 
+        version: "1.0.0-${env.BUILD_TIMESTAMP}"
+        }
+    }
+    
+node('ubuntu') {
+    stage('ansible playbook') {
+        sh """
+            ansible-playbook -i /home/ayan/ansible/inventory.ini /home/ayan/ansible/myreact.yml \
+            -e "artifact_url=http://10.80.48.19:8081/service/rest/v1/search/assets/download?sort=version&direction=desc&repository=cybersecurity&group=react.csu&name=myreact" \
+            -e "app_folder=myreact" \
+            -e "health_check_url=https://ayan.atgam/"
+        """
+        }
+    }
+}
