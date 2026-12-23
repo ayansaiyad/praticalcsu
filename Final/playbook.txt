@@ -1,0 +1,179 @@
+
+---
+- name: Deploy Application to Windows IIS Server
+  hosts: windows
+  gather_facts: no
+
+  vars:
+    website_name: "{{ app_folder }}"
+    website_path: "C:\\inetpub\\wwwroot\\{{ app_folder }}"
+    backup_root: "C:\\Backup-artifact\\{{ app_folder }}"
+    staging_path: "C:\\Backup-artifact\\staging-{{ app_folder }}"
+    artifact_path: "{{ staging_path }}\\artifact.zip"
+    extract_path: "{{ staging_path }}\\extracted"
+    expected_status: "{{ health_status | default(200, true) | int }}"
+
+  tasks:
+
+    - name: Validate deployment variables
+      ansible.builtin.assert:
+        that:
+          - Environment is defined
+          - Environment in ['Development', 'Staging', 'Production']
+          - artifact_url is defined
+          - app_folder is defined
+          - health_check_url is defined
+        fail_msg: "Missing or invalid deployment variables."
+
+    - name: Release with guaranteed cleanup
+      block:
+
+        - name: Show deployment environment
+          ansible.builtin.debug:
+            msg: "Deploying {{ app_folder }} to {{ Environment }} environment"
+
+        - name: Clean old staging
+          ansible.windows.win_file:
+            path: "{{ staging_path }}"
+            state: absent
+
+        - name: Create staging directory
+          ansible.windows.win_file:
+            path: "{{ staging_path }}"
+            state: directory
+
+        - name: Download artifact
+          ansible.windows.win_get_url:
+            url: "{{ artifact_url }}"
+            dest: "{{ artifact_path }}"
+
+        - name: Extract artifact
+          community.windows.win_unzip:
+            src: "{{ artifact_path }}"
+            dest: "{{ extract_path }}"
+
+        - name: Check index.html in artifact
+          ansible.windows.win_stat:
+            path: "{{ extract_path }}\\index.html"
+          register: index_file
+
+        - name: Validate artifact
+          ansible.builtin.assert:
+            that:
+              - index_file.stat.exists
+              - index_file.stat.isreg
+            fail_msg: "Invalid artifact. index.html missing or not a regular file. Live site untouched."
+
+        - name: Check existing application
+          ansible.windows.win_stat:
+            path: "{{ website_path }}"
+          register: app_folder_status
+
+        - name: Create backup directory
+          ansible.windows.win_file:
+            path: "{{ backup_root }}"
+            state: directory
+
+        - name: Set backup path (IST)
+          ansible.builtin.set_fact:
+            backup_path: "{{ backup_root }}\\{{ lookup('pipe', 'TZ=Asia/Kolkata date +%Y%m%d-%H%M%S') }}"
+
+        - name: Backup existing application
+          ansible.windows.win_copy:
+            src: "{{ website_path }}\\"
+            dest: "{{ backup_path }}\\"
+            remote_src: true
+          when: app_folder_status.stat.exists
+
+        - name: Keep only last 3 backups
+          ansible.windows.win_powershell:
+            error_action: stop
+            script: |
+              Get-ChildItem -Path "{{ backup_root }}" -Directory |
+                Where-Object { $_.Name -match '^\d{8}-\d{6}$' } |
+                Sort-Object Name -Descending |
+                Select-Object -Skip 3 |
+                Remove-Item -Recurse -Force
+
+        - name: Deploy application
+          block:
+
+            - name: Stop IIS website
+              community.windows.win_iis_website:
+                name: "{{ website_name }}"
+                state: stopped
+
+            - name: Create application folder
+              ansible.windows.win_file:
+                path: "{{ website_path }}"
+                state: directory
+
+            - name: Replace application files
+              ansible.windows.win_powershell:
+                error_action: stop
+                script: |
+                  Get-ChildItem "{{ website_path }}" -Force |
+                    Remove-Item -Recurse -Force
+
+                  Copy-Item "{{ extract_path }}\\*" "{{ website_path }}" -Recurse -Force
+
+            - name: Start IIS website
+              community.windows.win_iis_website:
+                name: "{{ website_name }}"
+                state: started
+
+            - name: Verify application health
+              ansible.windows.win_uri:
+                url: "{{ health_check_url }}"
+                status_code: "{{ expected_status }}"
+              register: health_result
+              retries: 5
+              delay: 10
+              until: health_result.status_code | default(0) == expected_status | int
+
+          rescue:
+
+            - name: Stop IIS for rollback
+              community.windows.win_iis_website:
+                name: "{{ website_name }}"
+                state: stopped
+              when: app_folder_status.stat.exists
+
+            - name: Remove failed application files
+              ansible.windows.win_powershell:
+                error_action: stop
+                script: |
+                  if (Test-Path "{{ website_path }}") {
+                    Get-ChildItem "{{ website_path }}" -Force |
+                      Remove-Item -Recurse -Force
+                  }
+
+            - name: Restore previous application
+              ansible.windows.win_copy:
+                src: "{{ backup_path }}\\"
+                dest: "{{ website_path }}\\"
+                remote_src: true
+              when: app_folder_status.stat.exists
+
+            - name: Start IIS after rollback
+              community.windows.win_iis_website:
+                name: "{{ website_name }}"
+                state: started
+              when: app_folder_status.stat.exists
+
+            - name: Mark deployment as failed
+              ansible.builtin.fail:
+                msg: >-
+                  Failed task: {{ ansible_failed_task.name }} |
+                  Reason: {{ ansible_failed_result.msg | default('unknown') }}
+
+        - name: Deployment successful
+          ansible.builtin.debug:
+            msg: "Deployed to {{ Environment }}. Health status: {{ health_result.status_code }}"
+
+      always:
+
+        - name: Delete staging files
+          ansible.windows.win_file:
+            path: "{{ staging_path }}"
+            state: absent

@@ -1,0 +1,7 @@
+parameters {
+    choice(
+        name: 'ENVIRONMENT',
+        choices: ['Development', 'Staging', 'Production'],
+        description: 'Select deployment environment'
+    )
+}

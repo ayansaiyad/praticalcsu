@@ -1,0 +1,12 @@
+
+node('ubuntu') {
+    stage('Ansible Playbook') {
+        sh """
+            ansible-playbook -i /home/ayan/ansible/inventory.ini /home/ayan/ansible/myreact.yml \\
+            -e "artifact_url=http://10.80.48.19:8081/service/rest/v1/search/assets/download?sort=version&direction=desc&repository=cybersecurity&group=react.csu&name=myreact" \\
+            -e "app_folder=myreact" \\
+            -e "health_check_url=https://ayan.atgam/" \\
+            -e "Environment=${ENVIRONMENT}"
+        """
+    }
+}
