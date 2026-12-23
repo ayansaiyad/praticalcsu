@@ -1,0 +1,156 @@
+-e "Environment=${ENVIRONMENT}"
+
+
+---
+- name: Deploy Application to Windows IIS Server
+  hosts: windows
+  gather_facts: no
+
+  vars:
+    website_name: "{{ app_folder }}"
+    website_path: "C:\\inetpub\\wwwroot\\{{ app_folder }}"
+    backup_root: "C:\\Backup-artifact\\{{ app_folder }}"
+    staging_path: "C:\\Backup-artifact\\staging-{{ app_folder }}"
+    artifact_path: "{{ staging_path }}\\artifact.zip"
+    extract_path: "{{ staging_path }}\\extracted"
+    expected_status: "{{ health_status | default(200, true) | int }}"
+
+  tasks:
+    - name: Release with guaranteed cleanup
+      block:
+
+        - name: Show deployment environment
+          ansible.builtin.debug:
+            msg: "Deploying to {{ Environment }} environment"
+
+        - name: Clean old staging
+          ansible.windows.win_file:
+            path: "{{ staging_path }}"
+            state: absent
+
+        - name: Create staging directory
+          ansible.windows.win_file:
+            path: "{{ staging_path }}"
+            state: directory
+
+        - name: Download artifact
+          ansible.windows.win_get_url:
+            url: "{{ artifact_url }}"
+            dest: "{{ artifact_path }}"
+
+        - name: Extract artifact
+          community.windows.win_unzip:
+            src: "{{ artifact_path }}"
+            dest: "{{ extract_path }}"
+
+        - name: Check index.html in artifact
+          ansible.windows.win_stat:
+            path: "{{ extract_path }}\\index.html"
+          register: index_file
+
+        - name: Stop early if artifact is wrong
+          ansible.builtin.assert:
+            that: index_file.stat.exists
+            fail_msg: "index.html not found at artifact root. Live site untouched."
+
+        - name: Check existing application
+          ansible.windows.win_stat:
+            path: "{{ website_path }}"
+          register: app_folder_status
+
+        - name: Set backup path (IST)
+          ansible.builtin.set_fact:
+            backup_path: "{{ backup_root }}\\{{ lookup('pipe', 'TZ=Asia/Kolkata date +%Y%m%d-%H%M%S') }}"
+
+        - name: Backup existing application
+          ansible.windows.win_copy:
+            src: "{{ website_path }}\\"
+            dest: "{{ backup_path }}\\"
+            remote_src: true
+          when: app_folder_status.stat.exists
+
+        - name: Keep only last 3 backups
+          ansible.windows.win_powershell:
+            error_action: stop
+            script: |
+              Get-ChildItem -Path "{{ backup_root }}" -Directory |
+                Sort-Object Name -Descending |
+                Select-Object -Skip 3 |
+                Remove-Item -Recurse -Force
+          when: app_folder_status.stat.exists
+
+        - name: Deploy application
+          block:
+
+            - name: Stop IIS website
+              community.windows.win_iis_website:
+                name: "{{ website_name }}"
+                state: stopped
+
+            - name: Create application folder
+              ansible.windows.win_file:
+                path: "{{ website_path }}"
+                state: directory
+
+            - name: Replace application files
+              ansible.windows.win_powershell:
+                error_action: stop
+                script: |
+                  Get-ChildItem "{{ website_path }}" -Force | Remove-Item -Recurse -Force
+                  Copy-Item "{{ extract_path }}\*" "{{ website_path }}" -Recurse -Force
+
+            - name: Start IIS website
+              community.windows.win_iis_website:
+                name: "{{ website_name }}"
+                state: started
+
+            - name: Verify application health
+              ansible.windows.win_uri:
+                url: "{{ health_check_url }}"
+                status_code: "{{ expected_status }}"
+              register: health_result
+              retries: 5
+              delay: 10
+              until: health_result.status_code | default(0) == expected_status | int
+
+          rescue:
+
+            - name: Stop IIS for rollback
+              community.windows.win_iis_website:
+                name: "{{ website_name }}"
+                state: stopped
+
+            - name: Remove failed files
+              ansible.windows.win_powershell:
+                error_action: stop
+                script: |
+                  Get-ChildItem "{{ website_path }}" -Force | Remove-Item -Recurse -Force
+              when: app_folder_status.stat.exists
+
+            - name: Restore previous application
+              ansible.windows.win_copy:
+                src: "{{ backup_path }}\\"
+                dest: "{{ website_path }}\\"
+                remote_src: true
+              when: app_folder_status.stat.exists
+
+            - name: Start IIS after rollback
+              community.windows.win_iis_website:
+                name: "{{ website_name }}"
+                state: started
+
+            - name: Mark deployment as failed
+              ansible.builtin.fail:
+                msg: >-
+                  Failed task: {{ ansible_failed_task.name }} |
+                  Reason: {{ ansible_failed_result.msg | default('unknown') }}
+
+        - name: Deployment successful
+          ansible.builtin.debug:
+            msg: "Deployed to {{ Environment }}. Health status: {{ health_result.status_code }}"
+
+      always:
+        - name: Delete staging files
+          ansible.windows.win_file:
+            path: "{{ staging_path }}"
+            state: absent
